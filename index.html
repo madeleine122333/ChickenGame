@@ -425,8 +425,30 @@ function newGame(){
   M.mudCells=new Set(M.muds.map(m=>m.c+','+m.r));
   if(M.gates.length){setGate(M.gates[0],true);rects=wallRects(M);}
   G={state:'idle',t:0,pts:0,chick:{x:M.start.c+.5,y:M.start.r+.5},farmer:{x:M.start.c+.5,y:M.start.r+.5,wait:5,out:false,slow:false},
-     burrowCd:0,slow:false,muddy:0,best:M.dGoal[M.start.r][M.start.c],toast:'',toastT:0,count:0,moving:false};
+     burrowCd:0,slow:false,muddy:0,dogs:makeDogs(),best:M.dGoal[M.start.r][M.start.c],toast:'',toastT:0,count:0,moving:false};
   $('hMaze').textContent='Maze '+S.maze;updHud();resize();setNeeds();
+}
+// Sheepdogs wander the maze. They don't chase far, but one that reaches the chicken carries him back to the coop.
+function makeDogs(){
+  const far=M.bfs([M.start]),cells=[];
+  for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++)if(far[r][c]>=6&&M.dGoal[r][c]>=3)cells.push({c,r});
+  const dogs=[],n=COLS>=9?2:1;
+  for(let i=0;i<n&&cells.length;i++){const p=cells.splice(Math.floor(Math.random()*cells.length),1)[0];dogs.push({x:p.c+.5,y:p.r+.5,prev:null,to:p,nap:0});}
+  return dogs;
+}
+function stepDog(d,dt,cc){
+  if(d.nap>0){d.nap-=dt;return;}
+  const tx=d.to.c+.5,ty=d.to.r+.5,dd=Math.hypot(tx-d.x,ty-d.y),stp=1.0*dt;
+  if(dd>stp){d.x+=(tx-d.x)/dd*stp;d.y+=(ty-d.y)/dd*stp;return;}
+  d.x=tx;d.y=ty;
+  const here=d.to,ok=p=>!(p.c===M.start.c&&p.r===M.start.r)&&!(p.c===M.goal.c&&p.r===M.goal.r);
+  let opts=[[1,0],[-1,0],[0,1],[0,-1]].filter(([dc,dr])=>M.open(here.c,here.r,dc,dr)).map(([dc,dr])=>({c:here.c+dc,r:here.r+dr})).filter(ok);
+  if(!opts.length){d.nap=1;return;}
+  const fwd=opts.filter(p=>!d.prev||p.c!==d.prev.c||p.r!==d.prev.r);if(fwd.length)opts=fwd;
+  let next=opts[Math.floor(Math.random()*opts.length)];
+  const dc=M.bfs([cc]);                                   // within a few squares he catches the scent
+  if(dc[here.r][here.c]<=3&&Math.random()<0.65)next=opts.reduce((a,b)=>dc[b.r][b.c]<dc[a.r][a.c]?b:a);
+  d.prev=here;d.to=next;
 }
 function setGate(g,open){g.open=open;M[g.kind][g.r][g.c]=!open;}
 function clickGates(){for(const g of M.gates)setGate(g,!g.open);rects=wallRects(M);}   // swap which gate is open
@@ -445,16 +467,16 @@ function update(dt,now){
   // chicken: mud and sprinkler spray slow him to a waddle
   const ch=G.chick;
   const inMud=M.muds.some(m=>dist(m,ch)<0.32),BLOCK=0.42+RAD;
-  if(inMud){if(G.muddy<=0)toast('Muddy feet!');G.muddy=3;}else if(G.muddy>0)G.muddy-=dt;
+  if(inMud){if(G.muddy<=0)toast('Muddy feet!');G.muddy=4;}else if(G.muddy>0)G.muddy-=dt;
   const spray=M.sprinklers.filter(s=>sprState(s,G.t)==='on');
-  const soaked=spray.some(s=>dist(s,ch)<BLOCK-0.02);          // it came on while he was standing in it
+  const soaked=spray.some(s=>dist(s,ch)<0.3);          // it came on while he was standing right in the middle of it
   G.slow=inMud||soaked||G.muddy>0;
-  const sp=SPEED*(inMud||soaked?0.25:G.muddy>0?0.5:1);let mx=C.x*sp*dt,my=C.y*sp*dt;
+  const sp=SPEED*(inMud?0.12:soaked?0.25:G.muddy>0?0.4:1);let mx=C.x*sp*dt,my=C.y*sp*dt;
   G.moving=Math.abs(mx)+Math.abs(my)>1e-4;
   const steps=Math.max(1,Math.ceil(Math.hypot(mx,my)/0.05));
   for(let i=0;i<steps;i++){
     ch.x+=mx/steps;ch.y+=my/steps;
-    if(!soaked)for(const s of spray){const d=dist(s,ch);if(d<BLOCK&&d>1e-6){ch.x=s.x+(ch.x-s.x)/d*BLOCK;ch.y=s.y+(ch.y-s.y)/d*BLOCK;}}   // a running sprinkler is a wall of water
+    for(const s of spray){if(dist(s,ch)<0.3)continue;const d=dist(s,ch);if(d<BLOCK&&d>1e-6){ch.x=s.x+(ch.x-s.x)/d*BLOCK;ch.y=s.y+(ch.y-s.y)/d*BLOCK;}}   // a running sprinkler is a wall of water
     resolveWalls(ch,RAD,rects);
   }
   let cc=cellOf(ch);G.best=Math.min(G.best,M.dGoal[cc.r][cc.c]);
@@ -462,6 +484,15 @@ function update(dt,now){
   // burrow: chicken-sized, so the farmer can't follow
   if(G.burrowCd>0)G.burrowCd-=dt;
   else for(let i=0;i<M.burrows.length;i++)if(dist(M.burrows[i],ch)<0.2){const o=M.burrows[1-i];ch.x=o.x;ch.y=o.y;G.burrowCd=3;cc=cellOf(ch);toast('Down the burrow!');break;}
+  // dogs
+  for(const d of G.dogs){
+    stepDog(d,dt,cc);
+    if(d.nap<=0&&dist(d,ch)<0.42){
+      ch.x=M.start.c+.5;ch.y=M.start.r+.5;cc=cellOf(ch);d.nap=3;G.muddy=0;
+      G.farmer.wait=Math.max(G.farmer.wait,2.5);if(C.ax)C.ax.hopLeft=0;if(C.ay)C.ay.hopLeft=0;
+      toast('Fetched! The dog carries him back to the coop.');
+    }
+  }
   // farmer
   const f=G.farmer;
   if(f.wait>0){f.wait-=dt;if(f.wait<=0&&!f.out){f.out=true;toast('The farmer has spotted him!');}}
@@ -557,7 +588,8 @@ function draw(now){
     if(!q.open){g.fillStyle='#b9793a';if(v)rr((q.x-.07)*cs,(q.y-len)*cs,cs*.14,len*2*cs,cs*.04);else rr((q.x-len)*cs,(q.y-.07)*cs,len*2*cs,cs*.14,cs*.04);g.fill();
       g.fillStyle='#7d4c1e';for(const o of[-.22,0,.22]){if(v)g.fillRect((q.x-.07)*cs,(q.y+o-.015)*cs,cs*.14,cs*.03);else g.fillRect((q.x+o-.015)*cs,(q.y-.07)*cs,cs*.03,cs*.14);}}
     g.fillStyle='#7d4c1e';for(const o of[-len,len]){g.beginPath();g.arc((v?q.x:q.x+o)*cs,(v?q.y+o:q.y)*cs,cs*.085,0,7);g.fill();}}
-  // farmer & chicken
+  // dogs, farmer & chicken
+  g.fillStyle='#000';for(const d of G.dogs){emoji('🐕',d.x,d.y+(d.nap>0?0:.03*Math.sin(now*12)),.55);if(d.nap>0)emoji('💤',d.x+.26,d.y-.3,.26);}
   const f=G.farmer,ch=G.chick;
   g.fillStyle='#000';
   if(G.state!=='idle'){emoji('🧑‍🌾',f.x,f.y-.04+(f.wait>0?0:.03*Math.sin(now*(f.slow?5:9))),.62);
@@ -598,7 +630,7 @@ function setup(){
   const seg=(id,opts,curr,cls)=>`<div class="seg ${cls}" id="${id}">${opts.map(([v,n])=>`<button data-v="${v}" class="${String(v)===String(curr)?'on':''}">${n}</button>`).join('')}</div>`;
   const opt=(id,opts,curr)=>`<select id="${id}">${opts.map(([v,n])=>`<option value="${v}" ${String(v)===String(curr)?'selected':''}>${n}</option>`).join('')}</select>`;
   show(`<h1>🐔 Chicken Paradise</h1>
-    <p>Steer the escaped chicken to paradise before the farmer catches up for a cuddle. One of you moves him left and right, the other up and down.</p>
+    <p>Steer the escaped chicken to paradise before the farmer catches up for a cuddle. Mind the sheepdog: he carries strays back to the coop. One of you moves him left and right, the other up and down.</p>
     <div class="two"><div><span class="lbl">◀ Left · right ▶</span>${sel('sx',S.cx)}</div><div><span class="lbl">▼ Down · up ▲</span>${sel('sy',S.cy)}</div></div>
     <p class="hint" id="ctlHint"></p>
     <div class="two"><div><span class="lbl">Shortcut</span>${opt('sShort',[['auto','Surprise'],['burrow','Burrow'],['gates','Gates']],S.short)}</div>
@@ -606,7 +638,7 @@ function setup(){
     <p class="hint" id="shortHint"></p>
     <div class="stepper" style="margin-top:10px"><span style="font-size:14px">Maze</span><button id="mzDn">−</button><span id="mzN"></span><button id="mzUp">+</button></div>
     <button class="go" id="bStart">Start</button>
-    <button class="ghost" id="bRecal">Recalibrate sounds</button>`);
+    <button class="ghost" id="bRecal">Recalibrate sounds</button><p class="hint">Version 4</p>`);
   let note='';
   const refresh=()=>{
     $('sx').value=S.cx;$('sy').value=S.cy;
